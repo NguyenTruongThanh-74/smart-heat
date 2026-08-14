@@ -1,0 +1,2 @@
+frame_id,timestamp,elapsed_seconds,camera_index,width,height,filename,filepath
+0,2026-08-13T10:23:54.122,0.001324,0,640,480,frame_000000.jpg,real_camera_capture\capture_20260813_102353\frames\frame_000000.jpg
