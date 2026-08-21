@@ -1,2 +1,4 @@
 # Optional dependency for uploading captured frames to Amazon S3.
 boto3>=1.34,<2
+
+aws configure
