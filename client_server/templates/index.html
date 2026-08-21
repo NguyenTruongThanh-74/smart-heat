@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SMART-HEAT Cloud Monitor</title>
+  <style>
+    :root { --navy:#071d49; --cyan:#00a6ce; --line:#d9e4eb; --muted:#617282; }
+    * { box-sizing:border-box; }
+    *, *::before, *::after { transition:none !important; animation:none !important; }
+    body { margin:0; background:#f4f7f9; color:#17233c; font:15px/1.45 "Segoe UI",sans-serif; }
+    header { padding:22px max(24px,calc((100vw - 1450px)/2)); background:linear-gradient(115deg,#071d49,#123a70 72%,#007fa3); color:white; }
+    header h1 { margin:2px 0; font-size:28px; } header p { margin:0; color:#dff5fb; }
+    main { max-width:1450px; margin:auto; padding:22px 24px 48px; }
+    .status { display:flex; align-items:center; gap:8px; margin-bottom:16px; color:var(--muted); }
+    .dot { width:10px; height:10px; border-radius:50%; background:#9aa8b2; }
+    .dot.live { background:#18a66a; }
+    .grid { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(420px,1fr); gap:22px; align-items:start; }
+    .card { background:white; border:1px solid var(--line); border-radius:8px; padding:18px; box-shadow:0 6px 20px #071d490c; }
+    h2 { margin:0 0 14px; color:var(--navy); font-size:20px; }
+    .metrics { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:14px; }
+    .metric { border:1px solid var(--line); border-radius:6px; padding:10px; min-width:0; }
+    .metric label { display:block; color:var(--muted); font-size:12px; }
+    .metric strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .frame-wrap { position:relative; min-height:320px; display:grid; place-items:center; background:#e9eef2; overflow:hidden; }
+    #camera { display:block; max-width:100%; max-height:70vh; }
+    .placeholder { color:var(--muted); padding:30px; text-align:center; }
+    .table-wrap { max-height:65vh; overflow:auto; border:1px solid var(--line); }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th { position:sticky; top:0; background:var(--navy); color:white; text-align:left; }
+    th,td { padding:8px 10px; border-bottom:1px solid #e8eef2; white-space:nowrap; }
+    tbody tr:nth-child(even) { background:#f7fafb; }
+    .source { color:var(--muted); font-size:12px; margin-top:10px; overflow-wrap:anywhere; }
+    .error { color:#a22222; }
+    @media(max-width:900px) { .grid { grid-template-columns:1fr; } .metrics { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <header><h1>SMART-HEAT cloud monitor</h1><p>Near-real-time S3 camera and thermocouple data</p></header>
+  <main>
+    <div class="status"><span id="status-dot" class="dot"></span><span id="status-text">Connecting to {{ bucket }}…</span></div>
+    <div class="grid">
+      <section class="card">
+        <h2>Camera stream</h2>
+        <div class="metrics">
+          <div class="metric"><label>Frame</label><strong id="frame-name">Waiting</strong></div>
+          <div class="metric"><label>S3 delay</label><strong id="frame-lag">—</strong></div>
+          <div class="metric"><label>Capture</label><strong id="capture-name">—</strong></div>
+        </div>
+        <div class="frame-wrap"><div id="camera-placeholder" class="placeholder">Waiting for a camera frame</div><img id="camera" hidden alt="Latest camera frame"></div>
+        <div id="camera-source" class="source"></div>
+      </section>
+      <section class="card">
+        <h2>Sensor data</h2>
+        <div class="metrics">
+          <div class="metric"><label>Samples shown</label><strong id="sample-count">0</strong></div>
+          <div class="metric"><label>S3 delay</label><strong id="sensor-lag">—</strong></div>
+          <div class="metric"><label>File</label><strong id="sensor-name">Waiting</strong></div>
+        </div>
+        <div id="sensor-placeholder" class="placeholder">Waiting for a sensor CSV</div>
+        <div id="table-wrap" class="table-wrap" hidden><table><thead id="sensor-head"></thead><tbody id="sensor-body"></tbody></table></div>
+        <div id="sensor-source" class="source"></div>
+      </section>
+    </div>
+  </main>
+  <script>
+    let cameraIdentity = null, sensorIdentity = null, timer = null;
+    const el = id => document.getElementById(id);
+    const filename = key => key ? key.split('/').pop() : '—';
+    const capture = key => { const p=key.split('/'); return p.find(x=>x.startsWith('capture_')) || '—'; };
+    const lag = modified => `${Math.max(0,(Date.now()-Date.parse(modified))/1000).toFixed(1)} s`;
+
+    function updateCamera(camera) {
+      if (!camera) return;
+      el('frame-name').textContent=filename(camera.key); el('frame-lag').textContent=lag(camera.modified);
+      el('capture-name').textContent=capture(camera.key); el('camera-source').textContent=`s3://{{ bucket }}/${camera.key}`;
+      const identity=`${camera.key}:${camera.etag}`;
+      if (identity===cameraIdentity) return;
+      cameraIdentity=identity; const image=el('camera');
+      const next=new Image();
+      next.onload=()=>{ image.src=next.src; image.hidden=false; el('camera-placeholder').hidden=true; };
+      next.src=`/api/frame?key=${encodeURIComponent(camera.key)}&etag=${encodeURIComponent(camera.etag)}`;
+    }
+
+    function updateSensor(data) {
+      const sensor=data.sensor; if (!sensor) return;
+      el('sensor-lag').textContent=lag(sensor.modified); el('sensor-name').textContent=filename(sensor.key);
+      el('sensor-source').textContent=`s3://{{ bucket }}/${sensor.key}`;
+      const identity=`${sensor.key}:${sensor.etag}`; if (identity===sensorIdentity) return; sensorIdentity=identity;
+      const columns=data.sensor_columns || [], rows=data.sensor_rows || []; el('sample-count').textContent=rows.length;
+      el('sensor-head').innerHTML=`<tr>${columns.map(c=>`<th>${escapeHtml(c)}</th>`).join('')}</tr>`;
+      el('sensor-body').innerHTML=rows.map(row=>`<tr>${columns.map(c=>`<td>${escapeHtml(row[c] ?? '')}</td>`).join('')}</tr>`).join('');
+      el('sensor-placeholder').hidden=true; el('table-wrap').hidden=false; el('table-wrap').scrollTop=el('table-wrap').scrollHeight;
+    }
+
+    function escapeHtml(value) { const node=document.createElement('span'); node.textContent=String(value); return node.innerHTML; }
+    async function poll() {
+      try {
+        const response=await fetch('/api/state',{cache:'no-store'}); const data=await response.json();
+        if (!response.ok || data.error) throw new Error(data.error || response.statusText);
+        updateCamera(data.camera); updateSensor(data); el('status-dot').classList.add('live'); el('status-text').textContent='Connected · checking S3 every second'; el('status-text').classList.remove('error');
+      } catch(error) { el('status-dot').classList.remove('live'); el('status-text').textContent=`Connection problem: ${error.message}`; el('status-text').classList.add('error'); }
+      timer=setTimeout(poll,1000);
+    }
+    poll();
+  </script>
+</body>
+</html>

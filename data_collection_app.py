@@ -6,6 +6,7 @@ Run separately from the modelling application:
 
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from lib import CameraFrameCapture, NI9213Acquisition
+from lib import CameraFrameCapture, NI9213Acquisition, S3FrameUploader
 
 
 st.set_page_config(
@@ -68,6 +69,8 @@ def new_state() -> dict[str, Any]:
         "camera": None, "sensor": None, "camera_df": pd.DataFrame(),
         "sensor_df": pd.DataFrame(), "latest_frame": None, "latest_row": None,
         "errors": [], "threads": [], "lock": threading.Lock(),
+        "s3_enabled": False, "s3_bucket": "", "sensor_uploader": None,
+        "sensor_s3_uri": "", "sensor_uploads": 0,
     }
 
 
@@ -94,10 +97,20 @@ def camera_worker(shared: dict[str, Any]) -> None:
 
 def sensor_worker(shared: dict[str, Any]) -> None:
     sensor = shared["sensor"]
+    uploader = shared.get("sensor_uploader")
 
     def on_sample(row):
         with shared["lock"]:
             shared["latest_row"] = row
+        if uploader is not None:
+            uri = uploader.upload_file(
+                sensor.csv_path,
+                sensor.csv_path.name,
+                content_type="text/csv",
+            )
+            with shared["lock"]:
+                shared["sensor_s3_uri"] = uri
+                shared["sensor_uploads"] += 1
 
     try:
         result = sensor.run(on_sample=on_sample)
@@ -125,10 +138,20 @@ def start_collection(mode: str, settings: dict[str, Any]) -> None:
     state["started"] = datetime.now()
 
     if mode in ("Camera", "Camera + sensors"):
+        s3_uploader = None
+        if settings["s3_enabled"]:
+            s3_uploader = S3FrameUploader(
+                bucket=settings["s3_bucket"],
+                prefix=settings["s3_prefix"],
+                region=settings["s3_region"],
+            )
+            state["s3_enabled"] = True
+            state["s3_bucket"] = settings["s3_bucket"]
         state["camera"] = CameraFrameCapture(
             camera_index=settings["camera_index"], duration=settings["duration"],
             output_folder=CAMERA_OUTPUT, target_fps=settings["fps"],
             jpeg_quality=settings["quality"], show_preview=False,
+            s3_uploader=s3_uploader,
         )
         state["threads"].append(
             threading.Thread(target=camera_worker, args=(state,), daemon=True)
@@ -140,6 +163,14 @@ def start_collection(mode: str, settings: dict[str, Any]) -> None:
             sample_interval=settings["interval"], duration=settings["duration"],
             csv_path=SENSOR_OUTPUT / f"temperatures_{stamp}.csv", device_names=devices,
         )
+        if settings["s3_enabled"]:
+            state["sensor_uploader"] = S3FrameUploader(
+                bucket=settings["s3_bucket"],
+                prefix=settings["sensor_s3_prefix"],
+                region=settings["s3_region"],
+            )
+            state["s3_enabled"] = True
+            state["s3_bucket"] = settings["s3_bucket"]
         state["threads"].append(
             threading.Thread(target=sensor_worker, args=(state,), daemon=True)
         )
@@ -160,8 +191,21 @@ def frame_dataframe(shared: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame,
     with shared["lock"]:
         camera = shared["camera"]
         sensor = shared["sensor"]
-        camera_df = pd.DataFrame(camera.records).copy() if camera else shared["camera_df"].copy()
-        sensor_df = pd.DataFrame(sensor.records).copy() if sensor else shared["sensor_df"].copy()
+        # The acquisition workers append to ``records`` concurrently.  Give
+        # pandas a stable snapshot; otherwise its separate column/index passes
+        # can observe different list lengths and raise a length-mismatch error.
+        camera_records = list(camera.records) if camera else None
+        sensor_records = list(sensor.records) if sensor else None
+        camera_df = (
+            pd.DataFrame(camera_records, columns=camera.METADATA_FIELDS)
+            if camera_records is not None
+            else shared["camera_df"].copy()
+        )
+        sensor_df = (
+            pd.DataFrame(sensor_records)
+            if sensor_records is not None
+            else shared["sensor_df"].copy()
+        )
         frame = shared["latest_frame"].copy() if shared["latest_frame"] is not None else None
         row = dict(shared["latest_row"]) if shared["latest_row"] else None
         errors = list(shared["errors"])
@@ -199,17 +243,60 @@ with st.sidebar:
     else:
         interval, devices = 1.0, ""
 
+    st.markdown("#### Amazon S3")
+    configured_bucket = os.getenv("AWS_S3_BUCKET", "")
+    s3_enabled = st.checkbox(
+        "Upload collected data to S3",
+        value=bool(configured_bucket),
+        disabled=state["running"],
+    )
+    s3_bucket = st.text_input(
+        "S3 bucket",
+        value=configured_bucket,
+        placeholder="smart-camera-data",
+        disabled=state["running"] or not s3_enabled,
+    ).strip()
+    s3_prefix = st.text_input(
+        "Camera S3 prefix",
+        value=os.getenv("AWS_S3_PREFIX", "camera"),
+        disabled=state["running"] or not s3_enabled,
+    ).strip("/ ")
+    sensor_s3_prefix = st.text_input(
+        "Sensor S3 prefix",
+        value=os.getenv("AWS_S3_SENSOR_PREFIX", "sensor"),
+        disabled=state["running"] or not s3_enabled,
+    ).strip("/ ")
+    s3_region = st.text_input(
+        "AWS region",
+        value=os.getenv("AWS_DEFAULT_REGION") or os.getenv("AWS_REGION", "us-east-1"),
+        disabled=state["running"] or not s3_enabled,
+    ).strip()
+    if s3_enabled and s3_bucket:
+        destinations = []
+        if mode in ("Camera", "Camera + sensors"):
+            destinations.append(f"s3://{s3_bucket}/{s3_prefix}/")
+        if mode in ("Sensors", "Camera + sensors"):
+            destinations.append(f"s3://{s3_bucket}/{sensor_s3_prefix}/")
+        st.success("Cloud upload enabled: " + " and ".join(destinations))
+    elif s3_enabled:
+        st.error("Enter an S3 bucket name before starting.")
+
 settings = {"duration": float(duration), "camera_index": int(camera_index),
             "fps": float(fps), "quality": int(quality), "interval": float(interval),
-            "devices": devices}
+            "devices": devices, "s3_enabled": s3_enabled, "s3_bucket": s3_bucket,
+            "s3_prefix": s3_prefix, "sensor_s3_prefix": sensor_s3_prefix,
+            "s3_region": s3_region}
+
+s3_configuration_invalid = bool(s3_enabled and not s3_bucket)
 
 control_left, control_right = st.columns([1, 3])
 with control_left:
     if state["running"]:
-        if st.button("■  Stop collection", type="primary", use_container_width=True):
+        if st.button("■  Stop collection", type="primary", width="stretch"):
             stop_collection()
             st.rerun()
-    elif st.button("▶  Start collection", type="primary", use_container_width=True):
+    elif st.button("▶  Start collection", type="primary", width="stretch",
+                   disabled=s3_configuration_invalid):
         start_collection(mode, settings)
         st.rerun()
 with control_right:
@@ -242,13 +329,20 @@ def live_dashboard() -> None:
         with camera_col:
             st.subheader("Camera stream")
             if frame is not None:
-                st.image(frame, channels="BGR", use_container_width=True)
+                st.image(frame, channels="BGR", width="stretch")
             else:
                 st.info("Camera preview will appear when the first frame arrives.")
             c1, c2 = st.columns(2)
             c1.metric("Frames", len(camera_df))
             if not camera_df.empty:
                 c2.metric("Latest frame", f"#{int(camera_df.iloc[-1]['frame_id']):06d}")
+            if state.get("s3_enabled"):
+                uploaded = (
+                    camera_df["s3_uri"].fillna("").astype(str).str.startswith("s3://").sum()
+                    if "s3_uri" in camera_df else 0
+                )
+                st.metric("Frames uploaded to S3", f"{uploaded} / {len(camera_df)}")
+                st.caption(f"Bucket: s3://{state['s3_bucket']}/")
 
     if sensor_col is not None:
         with sensor_col:
@@ -266,6 +360,11 @@ def live_dashboard() -> None:
                 if values:
                     s2.metric("Latest mean", f"{sum(values)/len(values):.2f} °C")
 
+            if state.get("sensor_uploader") is not None:
+                st.metric("Sensor CSV uploads", state.get("sensor_uploads", 0))
+                if state.get("sensor_s3_uri"):
+                    st.caption(f"Cloud CSV: {state['sensor_s3_uri']}")
+
     if not camera_df.empty or not sensor_df.empty:
         st.divider()
         st.markdown('<div class="section-label">DATA REVIEW & EXPORT</div>', unsafe_allow_html=True)
@@ -280,7 +379,7 @@ def live_dashboard() -> None:
         tabs = st.tabs(tab_names)
         for index, (tab, (data, filename)) in enumerate(zip(tabs, frames)):
             with tab:
-                st.dataframe(data.tail(250), use_container_width=True, hide_index=True)
+                st.dataframe(data.tail(250), width="stretch", hide_index=True)
                 st.download_button("Download CSV", data.to_csv(index=False).encode("utf-8"),
                                    filename, "text/csv", key=f"download_{index}")
 

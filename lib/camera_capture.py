@@ -6,9 +6,12 @@ import csv
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 import pandas as pd
+
+if TYPE_CHECKING:
+    from .s3_uploader import S3FrameUploader
 
 
 class CameraFrameCapture:
@@ -32,6 +35,9 @@ class CameraFrameCapture:
         camera supplies them.
     show_preview:
         Display a live OpenCV preview. Press ``q`` to stop it.
+    s3_uploader:
+        Optional :class:`S3FrameUploader`. When supplied, every locally saved
+        JPEG is also uploaded to S3 before its metadata row is committed.
     """
 
     METADATA_FIELDS = [
@@ -43,6 +49,7 @@ class CameraFrameCapture:
         "height",
         "filename",
         "filepath",
+        "s3_uri",
     ]
 
     def __init__(
@@ -55,6 +62,7 @@ class CameraFrameCapture:
         jpeg_quality: int = 95,
         width: Optional[int] = None,
         height: Optional[int] = None,
+        s3_uploader: Optional["S3FrameUploader"] = None,
     ) -> None:
         if camera_index < 0:
             raise ValueError("camera_index must be zero or greater.")
@@ -76,6 +84,7 @@ class CameraFrameCapture:
         self.jpeg_quality = int(jpeg_quality)
         self.requested_width = width
         self.requested_height = height
+        self.s3_uploader = s3_uploader
 
         self.capture = None
         self.records: list[dict] = []
@@ -219,6 +228,13 @@ class CameraFrameCapture:
                     if not saved:
                         raise RuntimeError(f"Could not save frame {frame_id} to {filepath}.")
 
+                    s3_uri = ""
+                    if self.s3_uploader is not None:
+                        object_name = (
+                            f"{self.output_folder.name}/frames/{filename}"
+                        )
+                        s3_uri = self.s3_uploader.upload_frame(filepath, object_name)
+
                     height, width = frame.shape[:2]
                     record = {
                         "frame_id": frame_id,
@@ -229,6 +245,7 @@ class CameraFrameCapture:
                         "height": height,
                         "filename": filename,
                         "filepath": str(filepath),
+                        "s3_uri": s3_uri,
                     }
                     writer.writerow(record)
                     metadata_file.flush()

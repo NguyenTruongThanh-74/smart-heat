@@ -57,7 +57,7 @@ def render_header():
         )
     with logo_col:
         if LOGO_PATH.exists():
-            st.image(str(LOGO_PATH), use_container_width=True)
+            st.image(str(LOGO_PATH), width="stretch")
     st.divider()
 
 
@@ -68,7 +68,7 @@ def cached_local_dataset(local_filename):
 
 def dataset_controls():
     if LOGO_PATH.exists():
-        st.sidebar.image(str(LOGO_PATH), use_container_width=True)
+        st.sidebar.image(str(LOGO_PATH), width="stretch")
     st.sidebar.markdown("### Control panel")
     with st.sidebar.expander("Dataset configuration", expanded=False):
         uploaded = st.file_uploader("Upload dataset CSV", type=["csv"], help="CSV data used to train the prediction models.")
@@ -147,19 +147,19 @@ def render_schedule(stage_times: list[dict]):
         } for stage in stage_times if stage["furnace"] == furnace])
 
     st.markdown("##### Furnace 1 stages")
-    st.dataframe(furnace_table(1), hide_index=True, use_container_width=True)
+    st.dataframe(furnace_table(1), hide_index=True, width="stretch")
     st.markdown(
         '<div class="furnace-switch">Change Furnace → Furnace 2</div>',
         unsafe_allow_html=True,
     )
     st.markdown("##### Furnace 2 stages")
-    st.dataframe(furnace_table(2), hide_index=True, use_container_width=True)
+    st.dataframe(furnace_table(2), hide_index=True, width="stretch")
 
 
 def optimizer_section(bundle, composition, mass, geometry, thresholds):
     st.subheader("2. Schedule optimization")
     st.markdown('<p class="section-note">Search for a low-energy schedule that meets the configured quality thresholds.</p>', unsafe_allow_html=True)
-    if st.button("Run optimization", type="primary", use_container_width=True):
+    if st.button("Run optimization", type="primary", width="stretch"):
         inputs = OptimizationInputs(mass, composition, geometry, thresholds)
         progress = st.progress(0, text="Preparing optimization...")
 
@@ -186,15 +186,15 @@ def simulation_controls():
     st.markdown('<p class="section-note">Monitor temperature, predicted properties, energy and quality status.</p>', unsafe_allow_html=True)
     use_real_tc = st.checkbox("Use Real Thermocouple Feed (requires hardware)", value=False)
     start_col, resume_col, stop_col = st.columns(3)
-    if start_col.button("Start simulation", type="primary", use_container_width=True):
+    if start_col.button("Start simulation", type="primary", width="stretch"):
         if not st.session_state.optimized_schedule:
             st.error("Run optimizer first to generate an optimized schedule.")
         else:
             st.session_state.update(sim_running=True, sim_paused=False, sim_index=0,
                                     sim_schedule=st.session_state.optimized_schedule.copy())
-    if resume_col.button("Resume", use_container_width=True) and st.session_state.sim_paused:
+    if resume_col.button("Resume", width="stretch") and st.session_state.sim_paused:
         st.session_state.sim_paused = False
-    if stop_col.button("Pause", use_container_width=True) and st.session_state.sim_running:
+    if stop_col.button("Pause", width="stretch") and st.session_state.sim_running:
         st.session_state.sim_paused = True
         st.warning("Simulation paused.")
     return use_real_tc
