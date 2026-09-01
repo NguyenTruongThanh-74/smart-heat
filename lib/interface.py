@@ -42,7 +42,7 @@ div[data-testid="stExpander"] { background: white; border-color: #dce5ea; border
 </style>
 """
 
-LOGO_PATH = Path(__file__).resolve().parent.parent / "data" / "BCAST-logo-colour-Oct2016.jpg"
+LOGO_PATH = Path(__file__).resolve().parent.parent / "data" / "SmartHeatProLogo.jpg"
 
 
 def render_header():

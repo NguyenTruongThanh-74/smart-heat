@@ -175,8 +175,8 @@ class NI9213Acquisition:
                 for physical_channel in self.channels:
                     task.ai_channels.add_ai_thrmcpl_chan(
                         physical_channel=physical_channel,
-                        min_val=self.min_temperature,
-                        max_val=self.max_temperature,
+                        min_val=0,
+                        max_val=460,
                         units=TemperatureUnits.DEG_C,
                         thermocouple_type=ThermocoupleType.K,
                         cjc_source=CJCSource.BUILT_IN,
