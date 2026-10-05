@@ -1,4 +1,5 @@
 boto3>=1.34,<2
 Flask>=3,<4
 pandas>=2
-streamlit>=1.47,<2
+# 1.58+ has recurring-fragment/WebSocket disconnect regressions.
+streamlit==1.57.0

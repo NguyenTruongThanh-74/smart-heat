@@ -274,7 +274,7 @@ def run_simulation(bundle, composition, mass, geometry, thresholds, use_real_tc)
             completed / max(len(furnace_seq), 1),
             text=f"Simulation minute {completed}/{len(furnace_seq)} · approximately {remaining_steps} demo seconds remaining",
         )
-        time.sleep(1)
+        time.sleep(0.01)
     if st.session_state.sim_index >= len(furnace_seq):
         st.session_state.sim_running = False
         simulation_progress.progress(1.0, text="Simulation complete")
@@ -308,6 +308,15 @@ def run_app():
         model_progress.empty()
         st.error(f"Model preparation failed: {error}")
         st.stop()
+    # Make the trained models and selected sample inputs available to the
+    # Data Acquisition page in the same multipage Streamlit session.
+    st.session_state.data_acquisition_simulation_context = {
+        "bundle": bundle,
+        "composition": list(composition),
+        "mass": float(mass),
+        "geometry": dict(geometry),
+        "thresholds": tuple(thresholds),
+    }
     initialize_state()
     optimizer_section(bundle, composition, mass, geometry, thresholds)
     use_real_tc = simulation_controls()

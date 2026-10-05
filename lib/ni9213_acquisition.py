@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import pandas as pd
+import numpy as np
 
 
 class NI9213Acquisition:
@@ -42,6 +43,7 @@ class NI9213Acquisition:
         min_temperature: float = -100.0,
         max_temperature: float = 1000.0,
         device_names: Optional[list[str]] = None,
+        generated_timeline: Optional[tuple[list, list, list]] = None,
     ) -> None:
         if sample_interval <= 0:
             raise ValueError("sample_interval must be greater than zero.")
@@ -56,6 +58,7 @@ class NI9213Acquisition:
         self.max_temperature = float(max_temperature)
         self.device_names = set(device_names) if device_names else None
         self.csv_path = Path(csv_path) if csv_path else self._default_csv_path()
+        self.generated_timeline = generated_timeline
 
         self.channels: list[str] = []
         self.channel_names: dict[str, str] = {}
@@ -141,6 +144,101 @@ class NI9213Acquisition:
         for friendly_name in self.channel_names.values():
             print(f"    {friendly_name}: {row[friendly_name]:.3f} °C")
 
+    def _generated_row(
+        self,
+        sample_id: int,
+        temperature: float,
+        stage_id: int,
+        furnace_id: int,
+        rng: np.random.Generator,
+    ) -> dict:
+        """Create 16 schedule-shaped signals; TC01 is the exact timeline."""
+        temperature = float(temperature)
+        row = {
+            "sample_id": sample_id,
+            "timestamp": datetime.now().isoformat(timespec="milliseconds"),
+            "stage_id": int(stage_id),
+            "furnace_id": int(furnace_id),
+            "TC01": temperature,
+        }
+        offsets = np.linspace(-1.5, 1.5, 15)
+        gain_errors = np.linspace(-0.004, 0.004, 15)
+        for variant_index, channel_number in enumerate(range(2, 17)):
+            amplitude = 0.25 + 0.02 * variant_index
+            period = 28.0 + 2.5 * variant_index
+            phase = variant_index * 0.37
+            smooth_variation = amplitude * np.sin(
+                (2.0 * np.pi * sample_id / period) + phase
+            )
+            sensor_value = (
+                temperature
+                + float(offsets[variant_index])
+                + float(gain_errors[variant_index]) * (temperature - 25.0)
+                + float(smooth_variation)
+                + float(rng.normal(0.0, 0.08))
+            )
+            row[f"TC{channel_number:02d}"] = round(sensor_value, 4)
+        return row
+
+    def _run_generated(
+        self,
+        on_sample: Optional[Callable[[dict], None]] = None,
+    ) -> pd.DataFrame:
+        """Write schedule-generated thermocouple signals without NI hardware."""
+        temperatures, stages, furnaces = self.generated_timeline or ([], [], [])
+        if not temperatures:
+            raise ValueError("The generated sensor timeline is empty.")
+        if not (len(temperatures) == len(stages) == len(furnaces)):
+            raise ValueError("Timeline temperatures, stages, and furnaces must match.")
+
+        self.channels = [f"generated/ai{index}" for index in range(16)]
+        self.channel_names = {
+            channel: f"TC{index:02d}"
+            for index, channel in enumerate(self.channels, start=1)
+        }
+        fieldnames = [
+            "sample_id", "timestamp", "stage_id", "furnace_id",
+            *self.channel_names.values(),
+        ]
+        self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+        self.records = []
+        self.latest_record = None
+        self.running = True
+        rng = np.random.default_rng(42)
+        next_sample_time = time.perf_counter()
+
+        print("\nStarting schedule-generated sensor acquisition.\n")
+        try:
+            with self.csv_path.open("w", newline="", encoding="utf-8") as csv_file:
+                writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
+                writer.writeheader()
+                csv_file.flush()
+
+                for sample_id, (temperature, stage_id, furnace_id) in enumerate(
+                    zip(temperatures, stages, furnaces)
+                ):
+                    if not self.running:
+                        break
+                    remaining = next_sample_time - time.perf_counter()
+                    if remaining > 0:
+                        time.sleep(remaining)
+
+                    row = self._generated_row(
+                        sample_id, temperature, stage_id, furnace_id, rng
+                    )
+                    writer.writerow(row)
+                    csv_file.flush()
+                    self.records.append(row)
+                    self.latest_record = row.copy()
+                    if on_sample is not None:
+                        on_sample(row.copy())
+                    next_sample_time += self.sample_interval
+        finally:
+            self.running = False
+
+        print(f"Generated acquisition finished. {len(self.records)} samples saved.")
+        return pd.DataFrame(self.records, columns=fieldnames)
+
     def run(
         self,
         on_sample: Optional[Callable[[dict], None]] = None,
@@ -151,6 +249,11 @@ class NI9213Acquisition:
         UI or forward the latest reading elsewhere. Press Ctrl+C to stop a
         continuous run cleanly.
         """
+        # Temporary SMART-HEAT mode: a generated timeline bypasses NI-DAQmx.
+        # Keep generated_timeline=None to use the physical NI-9213 code below.
+        if self.generated_timeline is not None:
+            return self._run_generated(on_sample=on_sample)
+
         nidaqmx, _, CJCSource, TemperatureUnits, ThermocoupleType = self._nidaqmx_components()
         if not self.channels:
             self.discover_channels()

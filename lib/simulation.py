@@ -19,6 +19,7 @@ def build_timeline(schedule: list[dict], max_ramp: float = MAX_RAMP_C_PER_MIN) -
             ramp_minutes = int(np.ceil(abs(target - current_temp) / max_ramp))
             ramp = np.linspace(current_temp, target, ramp_minutes + 1)[1:].tolist() if ramp_minutes else []
         segment = ramp + [target] * hold_minutes
+        # print('GGGGGGGGGGGGGGGGG   ', segment)
         temperatures.extend(segment)
         stages.extend([item["stage"]] * len(segment))
         furnaces.extend([item.get("furnace", 1 if item["stage"] <= 3 else 2)] * len(segment))
